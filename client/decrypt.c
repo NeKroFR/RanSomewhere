@@ -3,45 +3,40 @@
 #include "common.h"
 #include "aes.h"
 
+static void free_key_dup(char *dup, size_t len) {
+    if (!dup)
+        return;
+    zero_memory(dup, len);
+    free(dup);
+}
+
 int rsa_decrypt(const unsigned char *encrypted, size_t encrypted_len, BCRYPT_KEY_HANDLE h_key, unsigned char *decrypted, size_t *decrypted_len) {
     int err = ERR_SUCCESS;
     if (!encrypted || encrypted_len == 0 || !h_key || !decrypted || !decrypted_len) {
         err = ERR_INVALID_ARG;
         return err;
     }
+    ULONG out_len = (ULONG)*decrypted_len;
     BCRYPT_OAEP_PADDING_INFO padding_info = { BCRYPT_SHA256_ALGORITHM, NULL, 0 };
     NTSTATUS status = BCryptDecrypt(h_key, (PUCHAR)encrypted, (ULONG)encrypted_len, &padding_info,
-                                    NULL, 0, decrypted, (ULONG)*decrypted_len, (ULONG*)decrypted_len,
-                                    BCRYPT_PAD_OAEP);
-    if (!BCRYPT_SUCCESS(status))
+                                    NULL, 0, decrypted, out_len, &out_len, BCRYPT_PAD_OAEP);
+    if (!BCRYPT_SUCCESS(status)) {
         err = ERR_CRYPTO_OP;
+    } else {
+        *decrypted_len = out_len;
+    }
     return err;
 }
 
 BCRYPT_KEY_HANDLE import_rsa_private_key(const char *privkey_hex) {
     if (!privkey_hex)
         return NULL;
-    char *dup = _strdup(privkey_hex);
-    if (!dup)
-        return NULL;
-    char *components[7] = {0};
-    char *token = strtok(dup, "-");
-    size_t num_components = 0;
-    while (token && num_components < 7) {
-        components[num_components++] = token;
-        token = strtok(NULL, "-");
-    }
-    if (num_components < 2) {
-        free(dup);
-        return NULL;
-    }
-    char *n_hex = components[0];
-    char *d_hex = components[1];
-    char *p_hex = (num_components > 2) ? components[2] : NULL;
-    char *q_hex = (num_components > 3) ? components[3] : NULL;
-    char *dp_hex = (num_components > 4) ? components[4] : NULL;
-    char *dq_hex = (num_components > 5) ? components[5] : NULL;
-    char *qinv_hex = (num_components > 6) ? components[6] : NULL;
+    BCRYPT_ALG_HANDLE h_alg = NULL;
+    BCRYPT_KEY_HANDLE h_key = NULL;
+    BCRYPT_RSAKEY_BLOB *key_blob = NULL;
+    size_t blob_size = 0;
+    size_t cb_prime1 = RSA_PRIME_SIZE;
+    size_t cb_prime2 = RSA_PRIME_SIZE;
     unsigned char n_bytes[RSA_MODULUS_SIZE] = {0};
     unsigned char d_bytes[RSA_MODULUS_SIZE] = {0};
     unsigned char p_bytes[RSA_PRIME_SIZE] = {0};
@@ -49,60 +44,37 @@ BCRYPT_KEY_HANDLE import_rsa_private_key(const char *privkey_hex) {
     unsigned char dp_bytes[RSA_PRIME_SIZE] = {0};
     unsigned char dq_bytes[RSA_PRIME_SIZE] = {0};
     unsigned char qinv_bytes[RSA_PRIME_SIZE] = {0};
-    if (hex_to_bytes(n_hex, n_bytes, sizeof(n_bytes)) != ERR_SUCCESS || hex_to_bytes(d_hex, d_bytes, sizeof(d_bytes)) != ERR_SUCCESS) {
-        free(dup);
+    char *components[7] = {0};
+    NTSTATUS status = 0;
+    size_t dup_len = strlen(privkey_hex);
+    char *dup = _strdup(privkey_hex);
+    if (!dup)
         return NULL;
+    char *token = strtok(dup, "-");
+    size_t num_components = 0;
+    while (token && num_components < 7) {
+        components[num_components++] = token;
+        token = strtok(NULL, "-");
     }
-    size_t cb_prime1 = p_hex ? RSA_PRIME_SIZE : 0;
-    size_t cb_prime2 = q_hex ? RSA_PRIME_SIZE : 0;
-    if (p_hex && hex_to_bytes(p_hex, p_bytes, cb_prime1) != ERR_SUCCESS) {
-        free(dup);
-        return NULL;
-    }
-    if (q_hex && hex_to_bytes(q_hex, q_bytes, cb_prime2) != ERR_SUCCESS) {
-        free(dup);
-        return NULL;
-    }
-    if (dp_hex && hex_to_bytes(dp_hex, dp_bytes, cb_prime1) != ERR_SUCCESS) {
-        free(dup);
-        return NULL;
-    }
-    if (dq_hex && hex_to_bytes(dq_hex, dq_bytes, cb_prime2) != ERR_SUCCESS) {
-        free(dup);
-        return NULL;
-    }
-    if (qinv_hex && hex_to_bytes(qinv_hex, qinv_bytes, cb_prime1) != ERR_SUCCESS) {
-        free(dup);
-        return NULL;
-    }
-    reverse_bytes(n_bytes, sizeof(n_bytes));
-    reverse_bytes(d_bytes, sizeof(d_bytes));
-    if (p_hex)
-        reverse_bytes(p_bytes, cb_prime1);
-    if (q_hex)
-        reverse_bytes(q_bytes, cb_prime2);
-    if (dp_hex)
-        reverse_bytes(dp_bytes, cb_prime1);
-    if (dq_hex)
-        reverse_bytes(dq_bytes, cb_prime2);
-    if (qinv_hex)
-        reverse_bytes(qinv_bytes, cb_prime1);
-    BCRYPT_ALG_HANDLE h_alg = NULL;
-    BCRYPT_KEY_HANDLE h_key = NULL;
-    NTSTATUS status = BCryptOpenAlgorithmProvider(&h_alg, BCRYPT_RSA_ALGORITHM, NULL, 0);
-    if (!BCRYPT_SUCCESS(status)) {
-        free(dup);
-        return NULL;
-    }
-    size_t blob_size = sizeof(BCRYPT_RSAKEY_BLOB) + RSA_EXPONENT_BYTES + RSA_MODULUS_SIZE +
-                       cb_prime1 + cb_prime2 + cb_prime1 + cb_prime2 + cb_prime1 + RSA_MODULUS_SIZE;
-    BCRYPT_RSAKEY_BLOB *key_blob = (BCRYPT_RSAKEY_BLOB *)malloc(blob_size);
-    if (!key_blob) {
-        BCryptCloseAlgorithmProvider(h_alg, 0);
-        free(dup);
-        return NULL;
-    }
-    key_blob->Magic = BCRYPT_RSAPRIVATE_MAGIC;
+    if (num_components < 7 || token != NULL)
+        goto cleanup;
+    if (hex_to_bytes(components[0], n_bytes, sizeof(n_bytes)) != ERR_SUCCESS ||
+        hex_to_bytes(components[1], d_bytes, sizeof(d_bytes)) != ERR_SUCCESS ||
+        hex_to_bytes(components[2], p_bytes, cb_prime1) != ERR_SUCCESS ||
+        hex_to_bytes(components[3], q_bytes, cb_prime2) != ERR_SUCCESS ||
+        hex_to_bytes(components[4], dp_bytes, cb_prime1) != ERR_SUCCESS ||
+        hex_to_bytes(components[5], dq_bytes, cb_prime2) != ERR_SUCCESS ||
+        hex_to_bytes(components[6], qinv_bytes, cb_prime1) != ERR_SUCCESS)
+        goto cleanup;
+    status = BCryptOpenAlgorithmProvider(&h_alg, BCRYPT_RSA_ALGORITHM, NULL, 0);
+    if (!BCRYPT_SUCCESS(status))
+        goto cleanup;
+    blob_size = sizeof(BCRYPT_RSAKEY_BLOB) + RSA_EXPONENT_BYTES + RSA_MODULUS_SIZE +
+                cb_prime1 + cb_prime2 + cb_prime1 + cb_prime2 + cb_prime1 + RSA_MODULUS_SIZE;
+    key_blob = (BCRYPT_RSAKEY_BLOB *)malloc(blob_size);
+    if (!key_blob)
+        goto cleanup;
+    key_blob->Magic = BCRYPT_RSAFULLPRIVATE_MAGIC;
     key_blob->BitLength = RSA_BIT_LENGTH;
     key_blob->cbPublicExp = RSA_EXPONENT_BYTES;
     key_blob->cbModulus = RSA_MODULUS_SIZE;
@@ -114,36 +86,54 @@ BCRYPT_KEY_HANDLE import_rsa_private_key(const char *privkey_hex) {
     ptr += RSA_EXPONENT_BYTES;
     memcpy(ptr, n_bytes, RSA_MODULUS_SIZE);
     ptr += RSA_MODULUS_SIZE;
-    if (cb_prime1)
-        memcpy(ptr, p_bytes, cb_prime1);
+    memcpy(ptr, p_bytes, cb_prime1);
     ptr += cb_prime1;
-    if (cb_prime2)
-        memcpy(ptr, q_bytes, cb_prime2);
+    memcpy(ptr, q_bytes, cb_prime2);
     ptr += cb_prime2;
-    if (cb_prime1)
-        memcpy(ptr, dp_bytes, cb_prime1);
+    memcpy(ptr, dp_bytes, cb_prime1);
     ptr += cb_prime1;
-    if (cb_prime2)
-        memcpy(ptr, dq_bytes, cb_prime2);
+    memcpy(ptr, dq_bytes, cb_prime2);
     ptr += cb_prime2;
-    if (cb_prime1)
-        memcpy(ptr, qinv_bytes, cb_prime1);
+    memcpy(ptr, qinv_bytes, cb_prime1);
     ptr += cb_prime1;
-
     memcpy(ptr, d_bytes, RSA_MODULUS_SIZE);
-    status = BCryptImportKeyPair(h_alg, NULL, BCRYPT_RSAPRIVATE_BLOB, &h_key, (PUCHAR)key_blob, (ULONG)blob_size, 0);
+    status = BCryptImportKeyPair(h_alg, NULL, BCRYPT_RSAFULLPRIVATE_BLOB, &h_key, (PUCHAR)key_blob, (ULONG)blob_size, 0);
+    if (!BCRYPT_SUCCESS(status))
+        goto cleanup;
+    zero_memory(n_bytes, sizeof(n_bytes));
+    zero_memory(d_bytes, sizeof(d_bytes));
+    zero_memory(p_bytes, sizeof(p_bytes));
+    zero_memory(q_bytes, sizeof(q_bytes));
+    zero_memory(dp_bytes, sizeof(dp_bytes));
+    zero_memory(dq_bytes, sizeof(dq_bytes));
+    zero_memory(qinv_bytes, sizeof(qinv_bytes));
+    zero_memory(key_blob, blob_size);
     free(key_blob);
-    free(dup);
-    if (!BCRYPT_SUCCESS(status)) {
-        BCryptCloseAlgorithmProvider(h_alg, 0);
-        return NULL;
-    }
     BCryptCloseAlgorithmProvider(h_alg, 0);
+    free_key_dup(dup, dup_len);
     return h_key;
+cleanup:
+    zero_memory(n_bytes, sizeof(n_bytes));
+    zero_memory(d_bytes, sizeof(d_bytes));
+    zero_memory(p_bytes, sizeof(p_bytes));
+    zero_memory(q_bytes, sizeof(q_bytes));
+    zero_memory(dp_bytes, sizeof(dp_bytes));
+    zero_memory(dq_bytes, sizeof(dq_bytes));
+    zero_memory(qinv_bytes, sizeof(qinv_bytes));
+    if (key_blob) {
+        zero_memory(key_blob, blob_size);
+        free(key_blob);
+    }
+    if (h_key)
+        BCryptDestroyKey(h_key);
+    if (h_alg)
+        BCryptCloseAlgorithmProvider(h_alg, 0);
+    free_key_dup(dup, dup_len);
+    return NULL;
 }
 
 // Decrypts a file using AES-CBC, verifying HMAC integrity first.
-// Process: Read IV, compute HMAC over ciphertext, verify, then decrypt chunks.
+// Process: Read IV, compute HMAC over IV+ciphertext, verify, then decrypt chunks.
 int decrypt_file_aes_cbc(const char *filepath, const unsigned char *key) {
     int err = ERR_SUCCESS;
     if (!filepath || !key) {
@@ -159,17 +149,15 @@ int decrypt_file_aes_cbc(const char *filepath, const unsigned char *key) {
     unsigned char iv[IV_SIZE];
     unsigned char file_hmac[HMAC_SIZE];
     BOOL success = FALSE;
+    BOOL first_chunk = TRUE;
     DWORD bytes_read = 0, bytes_written = 0;
     unsigned char buffer[BUFFER_CHUNK_SIZE];
     ULONG decrypted_len = 0;
     NTSTATUS status;
     char temp_file[MAX_PATH] = {0};
     unsigned char hmac_key[HMAC_SIZE];
-    if (_snprintf_s(temp_file, sizeof(temp_file), _TRUNCATE, "%s.dec", filepath) == -1) {
-        err = ERR_GENERAL;
-        return err;
-    }
     if (derive_hmac_key(key, hmac_key) != ERR_SUCCESS) {
+        zero_memory(hmac_key, sizeof(hmac_key));
         err = ERR_CRYPTO_OP;
         return err;
     }
@@ -204,6 +192,11 @@ int decrypt_file_aes_cbc(const char *filepath, const unsigned char *key) {
         err = ERR_CRYPTO_OP;
         goto cleanup;
     }
+    status = BCryptHashData(h_hmac, iv, sizeof(iv), 0);
+    if (!BCRYPT_SUCCESS(status)) {
+        err = ERR_CRYPTO_OP;
+        goto cleanup;
+    }
     size_t remaining = cipher_len;
     while (remaining > 0) {
         DWORD to_read = (DWORD) min(sizeof(buffer), remaining);
@@ -232,12 +225,19 @@ int decrypt_file_aes_cbc(const char *filepath, const unsigned char *key) {
     }
     if (constant_time_compare(computed_hmac, file_hmac, HMAC_SIZE) != 0) {
         err = ERR_INTEGRITY_FAIL;
-        zero_memory(hmac_key, sizeof(hmac_key));
         goto cleanup;
     }
-    SetFilePointer(h_input, sizeof(iv), NULL, FILE_BEGIN);
+    if (SetFilePointer(h_input, sizeof(iv), NULL, FILE_BEGIN) == INVALID_SET_FILE_POINTER && GetLastError() != NO_ERROR) {
+        err = ERR_GENERAL;
+        goto cleanup;
+    }
+    if (make_temp_path(filepath, "rsd", temp_file, sizeof(temp_file)) != ERR_SUCCESS) {
+        err = ERR_GENERAL;
+        goto cleanup;
+    }
     h_output = CreateFileA(temp_file, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
     if (h_output == INVALID_HANDLE_VALUE) {
+        DeleteFileA(temp_file);
         err = ERR_FILE_OPEN;
         goto cleanup;
     }
@@ -256,38 +256,41 @@ int decrypt_file_aes_cbc(const char *filepath, const unsigned char *key) {
         err = ERR_CRYPTO_OP;
         goto cleanup;
     }
-    status = BCryptSetProperty(h_key, BCRYPT_INITIALIZATION_VECTOR, iv, sizeof(iv), 0);
-    if (!BCRYPT_SUCCESS(status)) {
-        err = ERR_CRYPTO_OP;
-        goto cleanup;
-    }
-    while (ReadFile(h_input, buffer, sizeof(buffer), &bytes_read, NULL)) {
-        if (bytes_read == 0) {
-            break;
-        }
-        ULONG flags = (bytes_read < sizeof(buffer)) ? BCRYPT_BLOCK_PADDING : 0;
-        status = BCryptDecrypt(h_key, buffer, bytes_read, NULL, NULL, 0, NULL, 0, &decrypted_len, flags);
-        if (!BCRYPT_SUCCESS(status)) {
-            err = ERR_CRYPTO_OP;
+    size_t left = cipher_len;
+    while (left > 0) {
+        DWORD to_read = (DWORD) min(sizeof(buffer), left);
+        success = ReadFile(h_input, buffer, to_read, &bytes_read, NULL);
+        if (!success || bytes_read != to_read) {
+            err = ERR_GENERAL;
             goto cleanup;
         }
-        unsigned char *decrypted = malloc(decrypted_len);
+        left -= bytes_read;
+        ULONG flags = (left == 0) ? BCRYPT_BLOCK_PADDING : 0;
+        unsigned char *decrypted = malloc(bytes_read);
         if (!decrypted) {
             err = ERR_MEMORY_ALLOC;
             goto cleanup;
         }
-        status = BCryptDecrypt(h_key, buffer, bytes_read, NULL, NULL, 0, decrypted, decrypted_len, &decrypted_len, flags);
+        status = BCryptDecrypt(h_key, buffer, bytes_read, NULL,
+                               first_chunk ? iv : NULL,
+                               first_chunk ? sizeof(iv) : 0,
+                               decrypted, bytes_read, &decrypted_len, flags);
         if (!BCRYPT_SUCCESS(status)) {
             err = ERR_CRYPTO_OP;
             free(decrypted);
             goto cleanup;
         }
+        first_chunk = FALSE;
         success = WriteFile(h_output, decrypted, decrypted_len, &bytes_written, NULL);
         free(decrypted);
         if (!success || bytes_written != decrypted_len) {
             err = ERR_GENERAL;
             goto cleanup;
         }
+    }
+    if (!FlushFileBuffers(h_output)) {
+        err = ERR_GENERAL;
+        goto cleanup;
     }
     if (h_input != INVALID_HANDLE_VALUE) {
         CloseHandle(h_input);
@@ -297,13 +300,12 @@ int decrypt_file_aes_cbc(const char *filepath, const unsigned char *key) {
         CloseHandle(h_output);
         h_output = INVALID_HANDLE_VALUE;
     }
-    if (!MoveFileExA(temp_file, filepath, MOVEFILE_REPLACE_EXISTING)) {
+    if (!MoveFileExA(temp_file, filepath, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
         DeleteFileA(temp_file);
         err = ERR_GENERAL;
         goto cleanup;
     }
-    zero_memory(hmac_key, sizeof(hmac_key));
-    return err;
+    goto cleanup;
 cleanup:
     zero_memory(hmac_key, sizeof(hmac_key));
     if (h_hmac) {

@@ -1,6 +1,8 @@
 #ifndef AES_H
 #define AES_H
 
+#include <stddef.h>
+
 int generate_random_key(unsigned char *key, size_t key_len);
 int compute_hmac(const unsigned char *key, const unsigned char *data, size_t data_len, unsigned char *hmac);
 int derive_hmac_key(const unsigned char *aes_key, unsigned char *hmac_key);
