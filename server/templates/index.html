@@ -9,6 +9,7 @@
         body { background-color: #1a202c; color: #e2e8f0; }
         .error { color: #f56565; }
         .success { color: #48bb78; }
+        .key { width: 100%; word-break: break-all; font-family: monospace; background: #1a202c; color: #e2e8f0; border: 1px solid #4a5568; padding: 0.5rem; }
     </style>
 </head>
 <body class="min-h-screen flex items-center justify-center">
@@ -16,7 +17,7 @@
         <h1 class="text-3xl font-bold text-center mb-4">RanSomewhere</h1>
         <h2 class="text-xl font-semibold mb-2">Your Files Are Encrypted!</h2>
         <p class="mb-4">
-            To recover your files, send <strong>0.1 BTC</strong> to the address below and enter your ID and transaction hash.
+            To recover your files, send <strong>{{ ransom_price }} BTC</strong> to the address below and enter your ID and transaction hash.
         </p>
         <p class="mb-4 text-sm">
             Bitcoin Address: <code class="bg-gray-700 p-1 rounded">1EduRansomX1234567890abcdef1234567890</code>
@@ -40,7 +41,8 @@
         </form>
         <!-- Result display -->
         <div id="result" class="mt-4"></div>
-                    <strong>DO NOT PAY!</strong> <br>To retrieve the decryption key, just enter your ID and any transaction ID.
+        <p class="mt-4 text-sm">
+            <strong>DO NOT PAY!</strong> <br>To retrieve the decryption key, just enter your ID and any transaction ID.
         </p>
 
     </div>
@@ -59,20 +61,32 @@
             const id = document.getElementById('id').value;
             const transaction = document.getElementById('transaction').value;
 
-            const response = await fetch('/get_key', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-                body: new URLSearchParams({ 'id': id, 'transaction': transaction })
-            });
-            const result = await response.json();
+            try {
+                const response = await fetch('/get_key', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+                    body: new URLSearchParams({ 'id': id, 'transaction': transaction })
+                });
+                const result = await response.json();
 
-            if (response.ok) {
-                resultDiv.innerHTML = `<p class="success">Decryption Key: <code>${result.key}</code></p>`;
-            } else {
-                resultDiv.innerHTML = `<p class="error">ERROR: ${result.error}</p>`;
+                if (response.ok) {
+                    resultDiv.innerHTML = '<p class="success">Decryption Key:</p>';
+                    const keyBox = document.createElement('textarea');
+                    keyBox.readOnly = true;
+                    keyBox.className = 'key';
+                    keyBox.rows = 6;
+                    keyBox.value = result.key;
+                    keyBox.addEventListener('click', () => keyBox.select());
+                    resultDiv.appendChild(keyBox);
+                } else {
+                    resultDiv.innerHTML = `<p class="error">ERROR: ${result.error}</p>`;
+                }
+            } catch (err) {
+                resultDiv.innerHTML = `<p class="error">ERROR: ${err.message}</p>`;
+            } finally {
+                submitBtn.disabled = false;
+                submitBtn.textContent = 'Get Decryption Key';
             }
-            submitBtn.disabled = false;
-            submitBtn.textContent = 'Get Decryption Key';
         });
     </script>
 </body>

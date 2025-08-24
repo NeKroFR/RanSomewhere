@@ -1,0 +1,6 @@
+*.o
+*.d
+*.exe
+__pycache__/
+*.pyc
+data/database.txt
