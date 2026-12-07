@@ -10,4 +10,4 @@ RUN mkdir -p /app/data
 
 EXPOSE 5000 4050
 
-CMD ["sh", "-c", "python3 /app/server/keygen.py & python3 /app/server/server.py"]
+CMD ["sh", "-c", "while true; do python3 /app/server/keygen.py; sleep 1; done & python3 /app/server/server.py"]

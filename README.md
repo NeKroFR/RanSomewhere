@@ -60,18 +60,20 @@ sequenceDiagram
 ## Prerequisites
 - A secured environment to test the client (a **Windows 10/11 VM** for example; the client uses OAEP-SHA256)
 - **Docker** installed on the host for running the server.
-- **MinGW** (x86_64-w64-mingw32-gcc) on a Linux host for compiling the client
+- **MinGW** (x86_64-w64-mingw32-gcc, or the `-posix` variant) on a Linux host for compiling the client
 
 
 ## Installation
 
 Once you have all the prequisites, you can setup the environment with:
 ```
-git clone git@github.com:NeKroFR/RanSomewhere.git
+git clone https://github.com/NeKroFR/RanSomewhere.git
 cd RanSomewhere
 make                        # make the client
 docker compose up --build   # or: docker-compose up --build
 ```
+
+If your MinGW install only provides `x86_64-w64-mingw32-gcc-posix`, run `make CC=x86_64-w64-mingw32-gcc-posix`.
 
 The server stores its key database in `./data/database.txt` so keys survive container rebuilds. The container runs as root, so resetting the lab may require `sudo rm -f data/database.txt`.
 
@@ -84,6 +86,12 @@ Then edit `config.ini`:
 
 - `external_ip` must be the **Docker host's LAN IP**, not `127.0.0.1`.
 - `keygen_port` and `web_port` must match the published ports.
+
+Start the server before the client. If the client prints `Failed to retrieve public key`, check `external_ip`, the ports, the host firewall, and that the server is running.
+
+Disable OneDrive/known-folder redirection or use local folders for the test files; reparse points and OneDrive placeholders are skipped.
+
+If port 5000 is already in use (macOS AirPlay is a common case), change `web_port` in `config.ini` **and** the `5000:5000` mapping in `docker-compose.yml`; do the same for 4050. Compose v2 may warn that `version` is obsolete; it is kept for older `docker-compose`.
 
 Run `RanSomewhere.exe` from `C:\Lab`. After encryption, the ransom note is `RANSOM_NOTE.txt` on the Desktop and the web UI is at `http://<host>:5000`. The decryptor accepts the full private key returned by the page (click the key box to select it all).
 
